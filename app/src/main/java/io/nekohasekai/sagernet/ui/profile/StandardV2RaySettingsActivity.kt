@@ -59,6 +59,7 @@ import io.nekohasekai.sagernet.ktx.runOnMainDispatcher
 import io.nekohasekai.sagernet.ktx.showAllowingStateLoss
 import io.nekohasekai.sagernet.ktx.unwrapIDN
 import io.nekohasekai.sagernet.widget.NonBlackEditTextPreference
+import io.nekohasekai.sagernet.widget.SimpleMenuPreference
 import kotlinx.coroutines.launch
 
 abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV2RayBean>(),
@@ -146,7 +147,6 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         DataStore.serverRealityPublicKey = realityPublicKey
         DataStore.serverRealityShortId = realityShortId
         DataStore.serverRealityMldsa65Verify = realityMldsa65Verify
-        DataStore.serverRealityFingerprint = realityFingerprint
         DataStore.serverRealityDisableX25519Mlkem768 = realityDisableX25519Mlkem768
 
         DataStore.serverGrpcServiceNameCompat = grpcServiceNameCompat
@@ -261,7 +261,6 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         realityPublicKey = DataStore.serverRealityPublicKey
         realityShortId = DataStore.serverRealityShortId
         realityMldsa65Verify = DataStore.serverRealityMldsa65Verify
-        realityFingerprint = DataStore.serverRealityFingerprint
         realityDisableX25519Mlkem768 = DataStore.serverRealityDisableX25519Mlkem768
 
         grpcServiceNameCompat = DataStore.serverGrpcServiceNameCompat
@@ -327,7 +326,6 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
     lateinit var realityPublicKey: EditTextPreference
     lateinit var realityShortId: EditTextPreference
     lateinit var realityMldsa65Verify: EditTextPreference
-    lateinit var realityFingerprint: ListPreference
     lateinit var realityDisableX25519Mlkem768: SwitchPreference
 
     lateinit var packetEncoding: ListPreference
@@ -401,6 +399,7 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         xtlsFlow = findPreference(Key.SERVER_FLOW)!!
         alterId = findPreference(Key.SERVER_ALTER_ID)!!
         utlsFingerprint = findPreference(Key.SERVER_UTLS_FINGERPRINT)!!
+        utlsFingerprint.summaryProvider = UTLSFingerprintSummaryProvider
         mtlsCertificate = findPreference(Key.SERVER_MTLS_CERTIFICATE)!!
         mtlsCertificatePrivateKey = findPreference(Key.SERVER_MTLS_CERTIFICATE_PRIVATE_KEY)!!
         echEnabled = findPreference(Key.SERVER_ECH_ENABLED)!!
@@ -423,7 +422,6 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         realityPublicKey = findPreference(Key.SERVER_REALITY_PUBLIC_KEY)!!
         realityShortId = findPreference(Key.SERVER_REALITY_SHORT_ID)!!
         realityMldsa65Verify = findPreference(Key.SERVER_REALITY_MLDSA65_VERIFY)!!
-        realityFingerprint = findPreference(Key.SERVER_REALITY_FINGERPRINT)!!
         realityDisableX25519Mlkem768 = findPreference(Key.SERVER_REALITY_DISABLE_X25519MLKEM768)!!
         realityDisableX25519Mlkem768.summary = if (DataStore.realityDisableX25519Mlkem768) {
             getString(R.string.option_globally_enabled)
@@ -478,8 +476,7 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
 
         alpn.setOnPreferenceChangeListener { _, newValue ->
             newValue as String
-            splithttpChromeParrot.isVisible = network.value == "splithttp" && security.value == "tls" &&
-                    newValue.listByLineOrComma().size == 1 && newValue.listByLineOrComma()[0] == "h3"
+            updateTle(security.value, network.value, newValue)
             true
         }
 
@@ -490,7 +487,6 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
                 if (xtlsFlow.value !in xfv) {
                     xtlsFlow.value = xfv[0]
                 }
-
             }
             is VMessBean -> {
                 vlessEncryption.isVisible = false
@@ -544,7 +540,7 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         }
 
         security.setOnPreferenceChangeListener { _, newValue ->
-            updateTle(newValue as String, network.value)
+            updateTle(newValue as String, network.value, alpn.text.orEmpty())
             true
         }
 
@@ -565,9 +561,13 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         }
         xtlsFlow.setOnPreferenceChangeListener { _, newValue ->
             newValue as String
-            packetEncoding.isEnabled = newValue == fv[0]
-            if (newValue != fv[0]) {
+            val visionEnabled = newValue != fv[0]
+            packetEncoding.isEnabled = !visionEnabled
+            updateMux(!visionEnabled)
+            mux.isEnabled = !visionEnabled
+            if (visionEnabled) {
                 packetEncoding.value = pev[2]
+                mux.isChecked = false
             }
             true
         }
@@ -606,10 +606,9 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         if (muxPacketEncoding.value !in pev) {
             muxPacketEncoding.value = pev[0]
         }
+        mux.isEnabled = xtlsFlow.value == fv[0]
         mux.setOnPreferenceChangeListener { _, newValue ->
-            newValue as Boolean
-            muxConcurrency.isVisible = newValue
-            muxPacketEncoding.isVisible = newValue
+            updateMux(newValue as Boolean)
             true
         }
 
@@ -657,6 +656,11 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
     val kcpQuicHeadersValue = app.resources.getStringArray(R.array.kcp_quic_headers_value)
     val quicSecurityValue = app.resources.getStringArray(R.array.quic_security_value)
 
+    fun updateMux(enabled: Boolean) {
+        muxConcurrency.isVisible = enabled
+        muxPacketEncoding.isVisible = enabled
+    }
+
     fun updateView(network: String) {
         security.setEntries(R.array.transport_layer_encryption_entry)
         security.setEntryValues(R.array.transport_layer_encryption_value)
@@ -667,7 +671,7 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
             security.value = tlev[0]
         }
 
-        updateTle(security.value, network)
+        updateTle(security.value, network, alpn.text.orEmpty())
 
         hy2UpMbps.isVisible = network == "hysteria2"
         hy2DownMbps.isVisible = network == "hysteria2"
@@ -696,8 +700,6 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         }
         // Do not translate this as it is not a stable string.
         splithttpExtra.dialogMessage = "`downloadSettings` is not supported. Use custom config for `downloadSettings`."
-        splithttpChromeParrot.isVisible = network == "splithttp" && security.value == "tls" &&
-                alpn.text?.listByLineOrComma()?.size == 1 && alpn.text!!.listByLineOrComma()[0] == "h3"
 
         grpcCategory.isVisible = network == "grpc"
 
@@ -824,7 +826,7 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         }
     }
 
-    fun updateTle(security: String, network: String) {
+    fun updateTle(security: String, network: String, alpnString: String) {
         securityCategory.isVisible = security == "tls" || security == "reality"
         certificates.isVisible = security == "tls"
         pinnedCertificateChain.isVisible = security == "tls"
@@ -836,14 +838,16 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         realityPublicKey.isVisible = security == "reality"
         realityShortId.isVisible = security == "reality"
         realityMldsa65Verify.isVisible = security == "reality"
+        val isSplitHTTP3 = network == "splithttp" && security == "tls"
+                && alpnString.listByLineOrComma().size == 1
+                && alpnString.listByLineOrComma()[0] == "h3"
         if (network == "splithttp") {
-            utlsFingerprint.isVisible = security == "tls"
-                    && alpn.text?.listByLineOrComma()?.size == 1
-                    && alpn.text!!.listByLineOrComma()[0] == "h3"
+            utlsFingerprint.isVisible = !isSplitHTTP3
         } else {
-            utlsFingerprint.isVisible = security == "tls" && (network == "tcp" || network == "ws"
+            utlsFingerprint.isVisible = (security == "reality") || (security == "tls" &&
+                    (network == "tcp" || network == "ws"
                     || network == "http" || network == "meek" || network == "httpupgrade"
-                    || network == "grpc" || network == "mekya")
+                    || network == "grpc" || network == "mekya"))
         }
         mtlsCertificate.isVisible = security == "tls"
         mtlsCertificatePrivateKey.isVisible = security == "tls"
@@ -851,12 +855,9 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         echConfigList.isVisible = security == "tls"
         echQueryName.isVisible = security == "tls"
         serverNameToVerify.isVisible = security == "tls"
-        realityFingerprint.isVisible = security == "reality"
         realityDisableX25519Mlkem768.isVisible = security == "reality"
 
-        splithttpChromeParrot.isVisible = network == "splithttp" && security == "tls"
-                && alpn.text?.listByLineOrComma()?.size == 1
-                && alpn.text!!.listByLineOrComma()[0] == "h3"
+        splithttpChromeParrot.isVisible = isSplitHTTP3
     }
 
     override fun onAttachedToWindow() {
